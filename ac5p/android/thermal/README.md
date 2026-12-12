@@ -102,6 +102,17 @@ overwritten in place: `Text file busy`), re-applies `0755`/`root:shell`/
 the thermal HAL is HIDL and needs no `system_server` restart: the framework
 re-reads it as soon as the new process registers.
 
+Both `install` and `restore` are safe to repeat; running `install` twice was
+tested and leaves the same hash and the same service state.
+
+One detail matters for the SD-backed overlay: `mount -o remount,ro /` fails with
+`EBUSY` while any process still maps an inode that a rename unlinked. Since init
+respawns a `class hal` service the moment it dies, an early version of the
+script finished with a fresh instance already exec'ing the replaced file, and
+the overlay then refused to go read-only for the rest of the session. The script
+now kills the running instance until none is left, and after starting it checks
+`/proc/<pid>/exe` for the ` (deleted)` suffix, restarting once more if needed.
+
 ## Not verified
 
 * Cold boot. The service was only validated by restarting it in the running
