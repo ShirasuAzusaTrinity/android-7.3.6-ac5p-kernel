@@ -83,40 +83,56 @@ a broken HAL but is only a `service` tool limitation.
 
 ## Reinstall / rollback
 
-From a stock image, in this order:
+Installing from a stock image only needs `install-lights-hal.sh`: it copies the
+binary, rewrites `lights-default.rc` and restarts the service. On a device that
+was **already booted** when the HAL was first installed, init still holds the rc
+it parsed, so `install-lights-hal-cached-init.sh` has to run once as well; it
+points the cached `.example` path at the same binary. After the next cold boot
+only the `ac5p` path is used and that second script is unnecessary.
 
 ```
 adb push android.hardware.lights-service.ac5p /data/local/tmp/
 adb push install-lights-hal.sh /data/local/tmp/
-adb shell sh /data/local/tmp/install-lights-hal.sh install   # binary + rc + restart
+adb shell sh /data/local/tmp/install-lights-hal.sh install
+
+# only for a device that booted before the HAL existed:
 adb push install-lights-hal-cached-init.sh /data/local/tmp/
 adb shell sh /data/local/tmp/install-lights-hal-cached-init.sh
-adb push ac5p-backlight-perm.sh /data/local/tmp/
-adb push zz-ac5p-backlight-perm.rc /data/local/tmp/
+
+adb push ac5p-backlight-perm.sh zz-ac5p-backlight-perm.rc /data/local/tmp/
 adb push install-backlight-perm.sh /data/local/tmp/
 adb shell sh /data/local/tmp/install-backlight-perm.sh install
 adb shell "sh /data/local/tmp/restart-framework.sh"   # or reboot
 ```
 
-The second script exists only for the machine that was already booted when the
-HAL was installed: init had parsed the original rc and keeps exec'ing
-`android.hardware.lights-service.example`, so both paths are pointed at the same
-verified binary. After the first cold boot the new rc is used and only the
-`ac5p` path matters.
+`restart-framework.sh` kills `system_server` so `LightsService` re-reads the
+HAL; the framework comes back on its own. The scripts remount the root overlay
+read-write and put it back to read-only when they finish.
 
-The originals are kept in `/sdroot/ac5p/backup-ac5p-lights-20261213/`:
+Both originals are kept in `/sdroot/ac5p/backup-ac5p-lights-20261213/`:
 
 * `android.hardware.lights-service.example` (AOSP stub, 16192 bytes)
 * `lights-default.rc`
 
-To roll back, restore both files and `rm` the two `ac5p-backlight-perm`
-files, then restart the framework or reboot.
+```
+adb shell sh /data/local/tmp/install-lights-hal.sh restore
+adb shell sh /data/local/tmp/install-backlight-perm.sh restore
+adb shell "sh /data/local/tmp/restart-framework.sh"
+```
+
+`restore` puts the stub back on both paths, reinstates the original rc, removes
+the `ac5p` binary and the boot helpers, and resets the node to `0644`. The
+framework then goes back to `mBacklight=null` and brightness control stops
+working, which is the pre-fix state.
 
 ## Not verified
 
 * Cold boot. The rc triggers are installed but the only validated path is
   "restart `system_server` after installing the HAL". A reboot still has to be
   observed once to prove `zz-ac5p-backlight-perm.rc` runs early enough.
-* Acoustic/optical brightness at each level; only the sysfs value and the
-  framework color were read back.
-* The secondary panel (`ae96000.dsi.0`) is deliberately untouched.
+* Optical brightness at each level; only the sysfs value and the framework
+  colour were read back.
+* Autobrightness, which needs a working light sensor; the sensor HAL is still
+  being sorted out.
+* The secondary panel (`ae96000.dsi.0`) is deliberately untouched: the HAL
+  reports a single light and never writes that node.
