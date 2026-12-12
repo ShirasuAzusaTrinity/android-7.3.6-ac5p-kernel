@@ -1,0 +1,6 @@
+service vendor.light-default /vendor/bin/hw/android.hardware.lights-service.ac5p
+    class hal
+    user root
+    group root
+    shutdown critical
+    seclabel u:r:init:s0
