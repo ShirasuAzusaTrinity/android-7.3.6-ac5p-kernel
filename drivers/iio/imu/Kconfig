@@ -6,6 +6,17 @@
 
 menu "Inertial measurement units"
 
+config AC5P_IMU_BRIDGE
+	tristate "AC5P SSC-backed virtual IMU IIO bridge"
+	depends on IIO
+	help
+	  Build an IIO accelerometer and gyroscope device for AC5P. A userspace
+	  relay forwards samples from the ADSP SSC sensor stack to this bridge.
+	  The bridge exposes the axes expected by the AC5P Android sensor HAL.
+
+	  To compile this driver as a module, choose M here. The module will be
+	  called ac5p_imu_iio.
+
 config ADIS16400
 	tristate "Analog Devices ADIS16400 and similar IMU SPI driver"
 	depends on SPI
