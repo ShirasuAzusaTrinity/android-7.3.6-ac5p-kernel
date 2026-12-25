@@ -29,6 +29,7 @@
 #include <linux/preempt.h>
 #include <linux/hugetlb.h>
 
+#include <asm/ac5p_earlylog.h>
 #include <asm/acpi.h>
 #include <asm/bug.h>
 #include <asm/cmpxchg.h>
@@ -455,6 +456,9 @@ static void __do_kernel_fault(unsigned long addr, unsigned long esr,
 	if (efi_runtime_fixup_exception(regs, msg))
 		return;
 
+	ac5p_earlylog_printf("FAULT: %s addr=%016lx esr=%016lx pc=%016llx lr=%016llx\n",
+			     msg, addr, esr, (unsigned long long)regs->pc,
+			     (unsigned long long)regs->regs[30]);
 	die_kernel_fault(msg, addr, esr, regs);
 }
 

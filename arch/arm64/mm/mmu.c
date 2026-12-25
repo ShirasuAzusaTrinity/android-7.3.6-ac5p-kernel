@@ -33,6 +33,7 @@
 
 #include <asm/barrier.h>
 #include <asm/cputype.h>
+#include <asm/ac5p_earlylog.h>
 #include <asm/fixmap.h>
 #include <asm/kasan.h>
 #include <asm/kernel-pgtable.h>
@@ -1246,6 +1247,8 @@ static void __init map_mem(void)
 		 * if MTE is present. Otherwise, it has the same attributes as
 		 * PAGE_KERNEL.
 		 */
+		ac5p_earlylog_printf("map_mem: %016llx-%016llx\n",
+				     (unsigned long long)start, (unsigned long long)end);
 		__map_memblock(start, end, pgprot_tagged(PAGE_KERNEL),
 			       flags);
 	}

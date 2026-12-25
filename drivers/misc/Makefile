@@ -71,3 +71,5 @@ obj-y				+= keba/
 obj-y				+= amd-sbi/
 obj-$(CONFIG_MISC_RP1)		+= rp1/
 obj-$(CONFIG_INTEL_SSEI)	+= issei/
+obj-m += ac5p_eva.o
+obj-m += ac5p_imu_iio.o
