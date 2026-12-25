@@ -440,7 +440,10 @@ static int hci_uart_setup(struct hci_dev *hdev)
 	else
 		speed = 0;
 
-	if (hu->proto->set_baudrate && speed) {
+	/* Broadcom BCM patchram must be downloaded at init speed (115200);
+	 * bcm_setup() performs the operational baudrate switch after patching.
+	 */
+	if (hu->proto->set_baudrate && speed && hu->proto->id != HCI_UART_BCM) {
 		err = hu->proto->set_baudrate(hu, speed);
 		if (!err)
 			hci_uart_set_baudrate(hu, speed);
