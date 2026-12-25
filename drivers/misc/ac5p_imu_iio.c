@@ -3,12 +3,9 @@
  * AC5P virtual IMU IIO bridge.
  *
  * The AC5P IMU (TDK ICM4x6xx) is owned by the ADSP SSC stack, not the AP.
- * The stock Android sensor HAL (android.hardware.sensors@2.1-ac5p) only
- * knows how to read an IIO device named "inv-icm42600".  This module
- * registers that IIO device and exposes accel/gyro raw + scale channels.
- *
- * A userspace relay reads real samples from SSC (/dev/shm/server_socket)
- * and writes the converted raw integers to /dev/ac5p_imu.
+ * The stock Android sensor HAL (android.hardware.sensors@2.1-ac5p) reads an
+ * IIO device named "inv-icm42600". This module registers that IIO device and
+ * exposes accel/gyro raw + scale channels.
  *
  * Sample layout written to /dev/ac5p_imu (24 bytes, native endian):
  *   s32 accel[3]; // in units of ACCEL_SCALE (m/s^2 per LSB)
@@ -16,24 +13,113 @@
  */
 #include <linux/fs.h>
 #include <linux/iio/iio.h>
+#include <linux/limits.h>
 #include <linux/miscdevice.h>
 #include <linux/mutex.h>
 #include <linux/module.h>
+#include <linux/timekeeping.h>
 #include <linux/uaccess.h>
 
 #define ACC5P_IMU_NAME "inv-icm42600"
 
+/*
+ * SSC-to-Android coordinate transform for AC5P rear touchscreen:
+ *   mount_rotation=270 rotates around Z so upright portrait is +Y.
+ *   flip_xz=1 applies a 180-degree proper rotation around Y (negating X and Z,
+ *   det=+1) so +Z faces out of the rear touchscreen and +X points to its right.
+ */
+static unsigned int mount_rotation = 270;
+module_param(mount_rotation, uint, 0444);
+MODULE_PARM_DESC(mount_rotation,
+		 "Counterclockwise SSC-to-Android Z rotation in degrees: 0, 90, 180, or 270");
+
+static unsigned int flip_xz = 0;
+module_param(flip_xz, uint, 0644);
+MODULE_PARM_DESC(flip_xz,
+		 "Apply 180-degree Y-axis rotation (negate X and Z, det=+1) for rear screen: 0 or 1");
+
 #define AC5P_ACCEL_SCALE_MICRO 599 /* 0.000599 m/s^2 per LSB */
 #define AC5P_GYRO_SCALE_MICRO  1065 /* 0.001065 rad/s per LSB */
+
+static unsigned int sample_max_age_ms = 250;
+module_param(sample_max_age_ms, uint, 0644);
+MODULE_PARM_DESC(sample_max_age_ms,
+		 "Maximum sample age in milliseconds (0 expires immediately)");
 
 struct ac5p_imu_sample {
 	s32 accel[3];
 	s32 gyro[3];
 };
 
+static int ac5p_imu_rotate_axis(s32 value, bool negate, s32 *rotated)
+{
+	if (negate && value == S32_MIN)
+		return -ERANGE;
+
+	*rotated = negate ? -value : value;
+	return 0;
+}
+
+static int ac5p_imu_rotate_vector(const s32 source[3], s32 destination[3])
+{
+	unsigned int rotation = READ_ONCE(mount_rotation);
+	bool do_flip_xz = READ_ONCE(flip_xz) != 0;
+	s32 tx, ty, tz;
+	int ret;
+
+	switch (rotation) {
+	case 0:
+		tx = source[0];
+		ty = source[1];
+		tz = source[2];
+		break;
+	case 90:
+		ret = ac5p_imu_rotate_axis(source[1], true, &tx);
+		if (ret)
+			return ret;
+		ty = source[0];
+		tz = source[2];
+		break;
+	case 180:
+		ret = ac5p_imu_rotate_axis(source[0], true, &tx);
+		if (ret)
+			return ret;
+		ret = ac5p_imu_rotate_axis(source[1], true, &ty);
+		if (ret)
+			return ret;
+		tz = source[2];
+		break;
+	case 270:
+		tx = source[1];
+		ret = ac5p_imu_rotate_axis(source[0], true, &ty);
+		if (ret)
+			return ret;
+		tz = source[2];
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	if (do_flip_xz) {
+		ret = ac5p_imu_rotate_axis(tx, true, &tx);
+		if (ret)
+			return ret;
+		ret = ac5p_imu_rotate_axis(tz, true, &tz);
+		if (ret)
+			return ret;
+	}
+
+	destination[0] = tx;
+	destination[1] = ty;
+	destination[2] = tz;
+	return 0;
+}
+
 struct ac5p_imu_iio {
 	struct mutex lock;
 	struct ac5p_imu_sample sample;
+	u64 last_update_ns;
+	bool sample_valid;
 	struct miscdevice misc;
 };
 
@@ -96,6 +182,12 @@ static int ac5p_imu_read_raw(struct iio_dev *indio_dev,
 	switch (mask) {
 	case IIO_CHAN_INFO_RAW:
 		mutex_lock(&imu->lock);
+		if (!imu->sample_valid ||
+		    ktime_get_boottime_ns() - imu->last_update_ns >=
+		    (u64)READ_ONCE(sample_max_age_ms) * NSEC_PER_MSEC) {
+			mutex_unlock(&imu->lock);
+			return -EAGAIN;
+		}
 		if (chan->type == IIO_ACCEL)
 			*val = imu->sample.accel[axis];
 		else if (chan->type == IIO_ANGL_VEL)
@@ -134,14 +226,24 @@ static ssize_t ac5p_imu_write(struct file *file, const char __user *buf,
 	struct ac5p_imu_iio *imu = container_of(file->private_data,
 						struct ac5p_imu_iio, misc);
 	struct ac5p_imu_sample sample;
+	struct ac5p_imu_sample oriented;
+	int ret;
 
 	if (count != sizeof(sample))
 		return -EINVAL;
 	if (copy_from_user(&sample, buf, sizeof(sample)))
 		return -EFAULT;
+	ret = ac5p_imu_rotate_vector(sample.accel, oriented.accel);
+	if (ret)
+		return ret;
+	ret = ac5p_imu_rotate_vector(sample.gyro, oriented.gyro);
+	if (ret)
+		return ret;
 
 	mutex_lock(&imu->lock);
-	imu->sample = sample;
+	imu->sample = oriented;
+	imu->last_update_ns = ktime_get_boottime_ns();
+	imu->sample_valid = true;
 	mutex_unlock(&imu->lock);
 	return count;
 }
@@ -158,6 +260,10 @@ static int __init ac5p_imu_iio_init(void)
 	struct iio_dev *indio_dev;
 	struct ac5p_imu_iio *imu;
 	int ret;
+
+	if (mount_rotation != 0 && mount_rotation != 90 &&
+	    mount_rotation != 180 && mount_rotation != 270)
+		return -EINVAL;
 
 	indio_dev = iio_device_alloc(NULL, sizeof(*imu));
 	if (!indio_dev)
@@ -194,6 +300,8 @@ static int __init ac5p_imu_iio_init(void)
 
 	pr_info("ac5p_imu: virtual IIO '%s' registered (/dev/ac5p_imu)\n",
 		ACC5P_IMU_NAME);
+	pr_info("ac5p_imu: applied %u-degree Z rotation, flip_xz=%u\n",
+		mount_rotation, flip_xz ? 1U : 0U);
 	return 0;
 }
 
