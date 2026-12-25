@@ -2650,11 +2650,13 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 	brcmf_pcie_send_mb_data(devinfo, BRCMF_H2D_HOST_D3_INFORM);
 
 	wait_event_timeout(devinfo->mbdata_resp_wait, devinfo->mbdata_completed,
-			   BRCMF_PCIE_MBDATA_TIMEOUT);
+			   msecs_to_jiffies(200));
 	if (!devinfo->mbdata_completed) {
-		brcmf_err(bus, "Timeout on response for entering D3 substate\n");
-		brcmf_bus_change_state(bus, BRCMF_BUS_UP);
-		return -EIO;
+		/* AC5P BCM43752 firmware does not ACK D3_INFORM; quiesce IRQs
+		 * and allow system suspend instead of aborting with -EIO.
+		 */
+		brcmf_dbg(PCIE, "D3 ACK timeout; quiescing bus for suspend\n");
+		brcmf_pcie_intr_disable(devinfo);
 	}
 
 	devinfo->state = BRCMFMAC_PCIE_STATE_DOWN;
