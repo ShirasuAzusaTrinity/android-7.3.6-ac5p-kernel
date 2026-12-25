@@ -35,6 +35,7 @@
 
 #include <asm/acpi.h>
 #include <asm/fixmap.h>
+#include <asm/early_ioremap.h>
 #include <asm/cpu.h>
 #include <asm/cputype.h>
 #include <asm/daifflags.h>
@@ -167,6 +168,254 @@ static void __init smp_build_mpidr_hash(void)
 		pr_warn("Large number of MPIDR hash buckets detected\n");
 }
 
+
+struct ac5p_mem_bank {
+	u64 base;
+	u64 size;
+};
+
+struct ac5p_fdt_win {
+	phys_addr_t fdt_phys;
+	u32 totalsize;
+	u32 win_off;
+	u32 win_len;
+	const u8 *ptr;
+};
+
+static inline u32 ac5p_be32(const u8 *b)
+{
+	return ((u32)b[0] << 24) | ((u32)b[1] << 16) | ((u32)b[2] << 8) | b[3];
+}
+
+static void __init ac5p_win_close(struct ac5p_fdt_win *w)
+{
+	if (w->ptr) {
+		early_memunmap((void *)w->ptr, w->win_len);
+		w->ptr = NULL;
+		w->win_off = 0;
+		w->win_len = 0;
+	}
+}
+
+static int __init ac5p_win_copy(struct ac5p_fdt_win *w, u32 off, void *dst, u32 len)
+{
+	if (off > w->totalsize || len > w->totalsize - off)
+		return -1;
+	while (len > 0) {
+		u32 avail, chunk;
+
+		if (!w->ptr || off < w->win_off || off >= w->win_off + w->win_len) {
+			ac5p_win_close(w);
+			w->win_off = off & ~0xFFFU;
+			w->win_len = min_t(u32, 32768U, w->totalsize - w->win_off);
+			w->ptr = early_memremap_ro(w->fdt_phys + w->win_off, w->win_len);
+			if (!w->ptr) {
+				w->win_len = 0;
+				return -1;
+			}
+		}
+		avail = (w->win_off + w->win_len) - off;
+		chunk = min_t(u32, len, avail);
+		memcpy(dst, w->ptr + (off - w->win_off), chunk);
+		dst = (u8 *)dst + chunk;
+		off += chunk;
+		len -= chunk;
+	}
+	return 0;
+}
+
+static int __init ac5p_win_u32(struct ac5p_fdt_win *w, u32 off, u32 *out)
+{
+	u8 buf[4];
+
+	if (ac5p_win_copy(w, off, buf, 4) != 0)
+		return -1;
+	*out = ac5p_be32(buf);
+	return 0;
+}
+
+static int __init ac5p_win_str(struct ac5p_fdt_win *w, u32 off, char *buf, u32 bufsz)
+{
+	u32 maxread = (w->totalsize > off) ? (w->totalsize - off) : 0;
+
+	if (!maxread)
+		return -1;
+	if (maxread > bufsz - 1)
+		maxread = bufsz - 1;
+	if (ac5p_win_copy(w, off, buf, maxread) != 0)
+		return -1;
+	buf[maxread] = '\0';
+	return 0;
+}
+
+static void __init ac5p_adopt_abl_memory(phys_addr_t abl_fdt_phys)
+{
+	struct ac5p_fdt_win sw = { 0 }, strw = { 0 };
+	struct ac5p_mem_bank banks[32];
+	u8 hdr[40];
+	const u8 *hp;
+	u32 magic, totalsize, off_struct, off_strings, sz_struct, sz_strings;
+	u32 pos, end_struct;
+	int depth = 0, addr_cells = 2, size_cells = 2;
+	int in_mem_node = 0, nbanks = 0, i;
+	u64 total = 0;
+
+	if (!abl_fdt_phys || (abl_fdt_phys & 7))
+		return;
+
+	hp = early_memremap_ro(abl_fdt_phys, sizeof(hdr));
+	if (!hp)
+		return;
+	memcpy(hdr, hp, sizeof(hdr));
+	early_memunmap((void *)hp, sizeof(hdr));
+
+	magic = ac5p_be32(hdr + 0);
+	totalsize = ac5p_be32(hdr + 4);
+	off_struct = ac5p_be32(hdr + 8);
+	off_strings = ac5p_be32(hdr + 12);
+	sz_strings = ac5p_be32(hdr + 32);
+	sz_struct = ac5p_be32(hdr + 36);
+
+	if (magic != 0xd00dfeedU || totalsize < 64 || totalsize > (2U << 20))
+		return;
+	if (off_struct + sz_struct > totalsize || off_strings + sz_strings > totalsize)
+		return;
+
+	sw.fdt_phys = abl_fdt_phys;
+	sw.totalsize = totalsize;
+	strw.fdt_phys = abl_fdt_phys;
+	strw.totalsize = totalsize;
+
+	pos = off_struct;
+	end_struct = off_struct + sz_struct;
+
+	while (pos + 4 <= end_struct) {
+		u32 tok;
+
+		if (ac5p_win_u32(&sw, pos, &tok) != 0)
+			break;
+		pos += 4;
+
+		if (tok == 1U) { /* FDT_BEGIN_NODE */
+			char name[64];
+			u32 nlen;
+
+			if (ac5p_win_str(&sw, pos, name, sizeof(name)) != 0)
+				break;
+			nlen = (u32)strlen(name) + 1;
+			if (nlen == sizeof(name)) {
+				u32 scan = pos + nlen - 1;
+
+				while (scan < end_struct) {
+					u8 ch = 0;
+
+					if (ac5p_win_copy(&sw, scan, &ch, 1) != 0)
+						goto done;
+					scan++;
+					if (ch == 0)
+						break;
+				}
+				pos = (scan + 3U) & ~3U;
+			} else {
+				pos = (pos + nlen + 3U) & ~3U;
+			}
+			depth++;
+			if (depth == 2 &&
+			    (strcmp(name, "memory") == 0 || strncmp(name, "memory@", 7) == 0))
+				in_mem_node = 1;
+		} else if (tok == 2U) { /* FDT_END_NODE */
+			if (depth == 2)
+				in_mem_node = 0;
+			depth--;
+			if (depth <= 0)
+				break;
+		} else if (tok == 3U) { /* FDT_PROP */
+			u32 plen, nameoff, val_off;
+
+			if (pos + 8 > end_struct)
+				break;
+			if (ac5p_win_u32(&sw, pos, &plen) != 0 ||
+			    ac5p_win_u32(&sw, pos + 4, &nameoff) != 0)
+				break;
+			pos += 8;
+			val_off = pos;
+			pos = (pos + plen + 3U) & ~3U;
+
+			if ((depth == 1 || in_mem_node) && nameoff < sz_strings) {
+				char pname[32];
+
+				if (ac5p_win_str(&strw, off_strings + nameoff,
+						 pname, sizeof(pname)) != 0)
+					continue;
+				if (depth == 1 && plen == 4) {
+					u32 v;
+
+					if (strcmp(pname, "#address-cells") == 0 &&
+					    ac5p_win_u32(&sw, val_off, &v) == 0 &&
+					    v >= 1 && v <= 2)
+						addr_cells = (int)v;
+					else if (strcmp(pname, "#size-cells") == 0 &&
+						 ac5p_win_u32(&sw, val_off, &v) == 0 &&
+						 v >= 1 && v <= 2)
+						size_cells = (int)v;
+				} else if (in_mem_node &&
+					   strcmp(pname, "reg") == 0 &&
+					   plen <= 512) {
+					u8 rbuf[512];
+					u32 tbytes = (u32)(addr_cells + size_cells) * 4U;
+
+					if (tbytes > 0 &&
+					    ac5p_win_copy(&sw, val_off, rbuf, plen) == 0) {
+						u32 off;
+
+						for (off = 0;
+						     off + tbytes <= plen &&
+						     nbanks < ARRAY_SIZE(banks);
+						     off += tbytes) {
+							u64 b, s;
+							u32 so = off + (u32)addr_cells * 4U;
+
+							b = (addr_cells == 2)
+								? (((u64)ac5p_be32(rbuf + off) << 32) |
+								   ac5p_be32(rbuf + off + 4))
+								: ac5p_be32(rbuf + off);
+							s = (size_cells == 2)
+								? (((u64)ac5p_be32(rbuf + so) << 32) |
+								   ac5p_be32(rbuf + so + 4))
+								: ac5p_be32(rbuf + so);
+							if (!s)
+								continue;
+							banks[nbanks].base = b;
+							banks[nbanks].size = s;
+							nbanks++;
+							total += s;
+						}
+					}
+				}
+			}
+		} else if (tok == 4U) { /* FDT_NOP */
+			continue;
+		} else {
+			break;
+		}
+	}
+
+done:
+	ac5p_win_close(&sw);
+	ac5p_win_close(&strw);
+
+	if (nbanks > 0 && total >= (4ULL << 30)) {
+		memblock_remove(0, PHYS_ADDR_MAX);
+		for (i = 0; i < nbanks; i++)
+			early_init_dt_add_memory_arch(banks[i].base, banks[i].size);
+		pr_info("ac5p: dynamic RAM from ABL FDT @ %pa: %d banks, %llu MiB total\n",
+			&abl_fdt_phys, nbanks, (unsigned long long)(total >> 20));
+	} else {
+		pr_warn("ac5p: ABL FDT @ %pa rejected (banks=%d, total=%llu MiB), using DT fallback\n",
+			&abl_fdt_phys, nbanks, (unsigned long long)(total >> 20));
+	}
+}
+
 static void __init setup_machine_fdt(phys_addr_t dt_phys)
 {
 	int size = 0;
@@ -198,6 +447,11 @@ static void __init setup_machine_fdt(phys_addr_t dt_phys)
 
 	/* Early fixups are done, map the FDT as read-only now */
 	fixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);
+
+	if (boot_args[1]) {
+		ac5p_adopt_abl_memory((phys_addr_t)boot_args[1]);
+		boot_args[1] = 0;
+	}
 
 	name = of_flat_dt_get_machine_name();
 	if (!name)
