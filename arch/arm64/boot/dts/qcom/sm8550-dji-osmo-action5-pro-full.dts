@@ -120,16 +120,6 @@
 			no-map;
 		};
 
-		mpss_mem: mpss-region@8a800000 {
-			reg = <0x0 0x8a800000 0x0 0x10800000>;
-			no-map;
-		};
-
-		q6_mpss_dtb_mem: q6-mpss-dtb-region@9b000000 {
-			reg = <0x0 0x9b000000 0x0 0x00080000>;
-			no-map;
-		};
-
 		ipa_fw_mem: ipa-fw-region@9b080000 {
 			reg = <0x0 0x9b080000 0x0 0x00010000>;
 			no-map;
@@ -184,11 +174,6 @@
 			no-map;
 		};
 
-		camera-region@9b300000 {
-			reg = <0x0 0x9b300000 0x0 0x00800000>;
-			no-map;
-		};
-
 		video_mem: video-region@9bb00000 {
 			reg = <0x0 0x9bb00000 0x0 0x01000000>;
 			no-map;
@@ -220,12 +205,7 @@
 		};
 
 		splash-region@b8000000 {
-			reg = <0x0 0xb8000000 0x0 0x02b00000>;
-			no-map;
-		};
-
-		mpss_dsm_mem: mpss-dsm-region@d4d00000 {
-			reg = <0x0 0xd4d00000 0x0 0x03300000>;
+			reg = <0x0 0xb8000000 0x0 0x00800000>;
 			no-map;
 		};
 
@@ -246,11 +226,6 @@
 
 		hwfence-shbuf-region@e6440000 {
 			reg = <0x0 0xe6440000 0x0 0x002dd000>;
-			no-map;
-		};
-
-		trust-ui-vm-region@f3800000 {
-			reg = <0x0 0xf3800000 0x0 0x040ee000>;
 			no-map;
 		};
 
@@ -289,18 +264,13 @@
 			no-map;
 		};
 
-		oem-vm-region@f7c00000 {
-			reg = <0x0 0xf7c00000 0x0 0x04800000>;
-			no-map;
-		};
-
 		llcc-lpi-region@ff800000 {
 			reg = <0x0 0xff800000 0x0 0x00600000>;
 			no-map;
 		};
 
 		dcam-region@8c0000000 {
-			reg = <0x8 0xc0000000 0x0 0xa8c00000>;
+			reg = <0x8 0xc0000000 0x0 0x00200000>;
 			no-map;
 		};
 	};
@@ -574,6 +544,20 @@
 		reset-gpios = <&tlmm 73 GPIO_ACTIVE_LOW>;
 		vdd-supply = <&vreg_l14b>;
 		vddio-supply = <&vreg_l12b>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts2_active>;
+	};
+
+	touchscreen@39 {
+		compatible = "focaltech,ft5426";
+		reg = <0x39>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <25 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 73 GPIO_ACTIVE_LOW>;
+		vcc-supply = <&vreg_l14b>;
+		iovcc-supply = <&vreg_l12b>;
+		touchscreen-size-x = <400>;
+		touchscreen-size-y = <712>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&ts2_active>;
 	};
@@ -948,6 +932,20 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&ts1_active>;
 	};
+
+	touchscreen@20 {
+		compatible = "zinitix,bt541";
+		reg = <0x20>;
+		status = "disabled"; /* 2nd-source front touch; enable if front panel uses Zinitix BT541 */
+		interrupt-parent = <&tlmm>;
+		interrupts = <28 IRQ_TYPE_EDGE_FALLING>;
+		vdd-supply = <&vreg_l14b>;
+		vddo-supply = <&vreg_l12b>;
+		touchscreen-size-x = <342>;
+		touchscreen-size-y = <342>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts1_active>;
+	};
 };
 
 /* I2C Hub 3 (0x98c000) -> Awinic AW8896 SmartPA @ 0x34 */
@@ -1217,4 +1215,53 @@
 
 &ufs_mem_phy {
 	status = "okay";
+};
+
+/* No modem/baseband on AC5P: drop MPSS memory-region refs so MPSS RAM is reclaimed */
+&remoteproc_mpss {
+	status = "disabled";
+	/delete-property/ memory-region;
+};
+
+/ {
+	reboot-mode {
+		compatible = "nvmem-reboot-mode";
+		nvmem-cells = <&reboot_reason>;
+		nvmem-cell-names = "reboot-mode";
+		mode-bootloader = <0x02>;
+	};
+};
+
+&spmi_bus {
+	pmic@0 {
+		compatible = "qcom,spmi-pmic";
+		reg = <0x00 0x00>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		nvram@7100 {
+			compatible = "qcom,spmi-sdam";
+			reg = <0x7100>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0x00 0x7100 0x100>;
+
+			reboot_reason: restart@48 {
+				reg = <0x48 0x01>;
+				bits = <0x01 0x07>;
+			};
+		};
+	};
+};
+
+&soc {
+	qcom,cvp@ab00000 {
+		compatible = "qcom,msm-cvp", "qcom,kalama-cvp";
+		reg = <0x0 0xab00000 0x0 0x10000>;
+		memory-region = <&cvp_mem>;
+		power-domains = <&videocc 0>;
+		clocks = <&videocc 3>, <&videocc 0>;
+		clock-names = "core_clk", "cvp_clk";
+		status = "okay";
+	};
 };
