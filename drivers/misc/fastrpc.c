@@ -2484,6 +2484,8 @@ static int fastrpc_register_legacy_alias(struct device *dev,
 	alias->miscdev.minor = MISC_DYNAMIC_MINOR;
 	alias->miscdev.fops = &fastrpc_fops;
 	alias->miscdev.name = name;
+	/* AC5P: allow untrusted app access (LocalDream QNN/FastRPC) */
+	alias->miscdev.mode = 0666;
 
 	err = misc_register(&alias->miscdev);
 	if (err) {
@@ -2532,6 +2534,9 @@ static int fastrpc_device_register(struct device *dev, struct fastrpc_channel_ct
 					    domain, is_secured ? "-secure" : "");
 	if (!fdev->miscdev.name)
 		return -ENOMEM;
+	/* AC5P: allow untrusted app access (LocalDream QNN/FastRPC), including
+	 * after CDSP SSR recovery re-registers the misc devices. */
+	fdev->miscdev.mode = 0666;
 
 	err = misc_register(&fdev->miscdev);
 	if (!err) {
