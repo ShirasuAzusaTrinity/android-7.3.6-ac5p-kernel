@@ -27,7 +27,7 @@ DJI Osmo Action 5 Pro（**QCS8550**，骁龙 8 Gen 2 的无基带版本）上的
 - **传感器** —— 气压计（LPS22DF/LPS28DFW）、环境光（AS7341）及虚拟 IMU 桥接（`/dev/ac5p_imu` → `inv-icm42600`，支持 `mount_rotation=270`、`flip_xz`、`sample_max_age_ms` 过期保护）
 - **NPU / DSP（FastRPC）** —— `/dev/fastrpc-cdsp*` 与 `/dev/fastrpc-adsp` 默认 `0666`，CDSP SSR 崩溃恢复重注册后权限保持不变，可支撑 QNN HTP / LocalDream 等非特权应用访问
 - **温控与电源** —— CPU 14 个温区全部绑定各簇 cpufreq cooling 设备（100 ms passive polling）；支持 PMIC SPMI SDAM `nvmem-reboot-mode`（`reboot bootloader`）
-- **内存** —— 回收未用保留内存（含 `dcam-region` 从 2.6 GiB 缩至 2 MiB），并支持 `setup.c` 从 ABL FDT 动态读取实际 RAM bank
+- **原厂 ABL 直启 & 动态内存回收** —— 完全不依赖 UEFI 跳板，DT 已自带原厂 ABL 匹配 ID（`qcom,msm-id` / `qcom,board-id`）直接由原厂 ABL 引导并注入真实物理 RAM；`drivers/of/of_reserved_mem.c` 启动时动态裁剪/回收原厂 ~2.7 GB 相机保留区（`dcam-region` 仅留 2 MiB）及未用 MPSS/VM/多余 splash 保留区，不同容量板子自动腾出内存（原厂 ~3G 可用机 → **5.x GB**，~6G 机 → **8.x GB**，~9G 机 → **11.x GB**）
 - **背光** —— 主屏背光经 AIDL `ILights` 可调
 - **存储** —— UFS 直启与外置 SD 卡（`mmcblk0`）均正常
 - **SELinux & Seccomp & KernelSU** —— 开启 `CONFIG_SECURITY_SELINUX=y`、`CONFIG_SECCOMP_FILTER=y` 与内建 `CONFIG_KSU=y`（SELinux Enforcing 策略在用户态配置）

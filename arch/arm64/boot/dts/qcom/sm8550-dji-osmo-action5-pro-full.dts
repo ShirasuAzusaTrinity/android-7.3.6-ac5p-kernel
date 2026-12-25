@@ -15,6 +15,9 @@
 / {
 	model = "DJI Osmo Action 5 Pro (QCS8550)";
 	compatible = "dji,osmo-action5-pro", "qcom,qcs8550", "qcom,sm8550";
+	/* Stock Qualcomm ABL DTB selection IDs (direct ABL boot, no UEFI) */
+	qcom,msm-id = <0x25b 0x20000 0x218 0x20000 0x218 0x10000>;
+	qcom,board-id = <0x1001f 0x00>;
 
 	aliases {
 		serial0 = &uart7;
