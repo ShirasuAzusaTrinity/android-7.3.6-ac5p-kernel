@@ -167,6 +167,47 @@ static int __init __reserved_mem_reserve_reg(unsigned long node,
 	base = b;
 	size = s;
 
+	/*
+	 * AC5P (DJI Osmo Action 5 Pro): dynamically reclaim oversized stock
+	 * camera/baseband/VM reservations regardless of physical RAM size
+	 * (6 GB / 9 GB / 12 GB variants) so ~2.7+ GiB is returned to Linux.
+	 */
+	if (of_flat_dt_is_compatible(of_get_flat_dt_root(),
+				     "dji,osmo-action5-pro")) {
+		if (!strncmp(uname, "dcam-region", 11) ||
+		    !strncmp(uname, "dcam_region", 11)) {
+			if (!memblock_is_region_memory(base, min_t(phys_addr_t, size, SZ_2M))) {
+				pr_info("AC5P: skipping out-of-RAM %s (%pa, %lu MiB)\n",
+					uname, &base, (unsigned long)(size / SZ_1M));
+				return 0;
+			}
+			if (size > SZ_2M) {
+				pr_info("AC5P: reclaiming %lu MiB from %s (keeping 2 MiB at %pa)\n",
+					(unsigned long)((size - SZ_2M) / SZ_1M),
+					uname, &base);
+				size = SZ_2M;
+			}
+		} else if (!strncmp(uname, "mpss-region", 11) ||
+			   !strncmp(uname, "mpss_region", 11) ||
+			   !strncmp(uname, "mpss-dsm-region", 15) ||
+			   !strncmp(uname, "mpss_dsm_region", 15) ||
+			   !strncmp(uname, "q6-mpss-dtb-region", 18) ||
+			   !strncmp(uname, "camera-region", 13) ||
+			   !strncmp(uname, "trust-ui-vm-region", 18) ||
+			   !strncmp(uname, "oem-vm-region", 13)) {
+			pr_info("AC5P: reclaiming unused %s (%lu MiB at %pa)\n",
+				uname, (unsigned long)(size / SZ_1M), &base);
+			return 0;
+		} else if ((!strncmp(uname, "splash-region", 13) ||
+			    !strncmp(uname, "splash_region", 13)) &&
+			   size > SZ_8M) {
+			pr_info("AC5P: reclaiming %lu MiB from %s (keeping 8 MiB at %pa)\n",
+				(unsigned long)((size - SZ_8M) / SZ_1M),
+				uname, &base);
+			size = SZ_8M;
+		}
+	}
+
 	if (size && early_init_dt_reserve_memory(base, size, nomap) == 0) {
 		fdt_fixup_reserved_mem_node(node, base, size);
 		pr_debug("Reserved memory: reserved region for node '%s': base %pa, size %lu MiB\n",

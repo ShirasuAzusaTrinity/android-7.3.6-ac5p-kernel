@@ -251,7 +251,8 @@ static int __init ac5p_win_str(struct ac5p_fdt_win *w, u32 off, char *buf, u32 b
 static void __init ac5p_adopt_abl_memory(phys_addr_t abl_fdt_phys)
 {
 	struct ac5p_fdt_win sw = { 0 }, strw = { 0 };
-	struct ac5p_mem_bank banks[32];
+	static struct ac5p_mem_bank banks[64] __initdata;
+	static u8 rbuf[1024] __initdata;
 	u8 hdr[40];
 	const u8 *hp;
 	u32 magic, totalsize, off_struct, off_strings, sz_struct, sz_strings;
@@ -358,10 +359,9 @@ static void __init ac5p_adopt_abl_memory(phys_addr_t abl_fdt_phys)
 						 ac5p_win_u32(&sw, val_off, &v) == 0 &&
 						 v >= 1 && v <= 2)
 						size_cells = (int)v;
-				} else if (in_mem_node &&
+				} else if (depth == 2 && in_mem_node &&
 					   strcmp(pname, "reg") == 0 &&
-					   plen <= 512) {
-					u8 rbuf[512];
+					   plen <= sizeof(rbuf)) {
 					u32 tbytes = (u32)(addr_cells + size_cells) * 4U;
 
 					if (tbytes > 0 &&
@@ -404,7 +404,7 @@ done:
 	ac5p_win_close(&sw);
 	ac5p_win_close(&strw);
 
-	if (nbanks > 0 && total >= (4ULL << 30)) {
+	if (nbanks > 0 && total >= (2ULL << 30)) {
 		memblock_remove(0, PHYS_ADDR_MAX);
 		for (i = 0; i < nbanks; i++)
 			early_init_dt_add_memory_arch(banks[i].base, banks[i].size);

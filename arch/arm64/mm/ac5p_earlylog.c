@@ -13,6 +13,7 @@
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/kmsg_dump.h>
+#include <linux/memblock.h>
 #include <linux/minmax.h>
 #include <linux/printk.h>
 #include <linux/stdarg.h>
@@ -166,6 +167,12 @@ static struct kmsg_dumper ac5p_earlylog_kmsg_dumper = {
 static int __init ac5p_earlylog_init(void)
 {
 	struct ac5p_earlylog_hdr *hdr;
+
+	if (!memblock_is_region_memory(AC5P_EARLYLOG_PHYS, AC5P_EARLYLOG_SIZE)) {
+		pr_info("AC5P earlylog: %#llx not backed by RAM, disabled\n",
+			(unsigned long long)AC5P_EARLYLOG_PHYS);
+		return 0;
+	}
 
 	hdr = memremap(AC5P_EARLYLOG_PHYS, AC5P_EARLYLOG_SIZE, MEMREMAP_WB);
 	if (!hdr) {
