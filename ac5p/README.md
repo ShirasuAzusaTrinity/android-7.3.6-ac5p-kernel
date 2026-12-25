@@ -1,5 +1,9 @@
 # AC5P 本地改动详解
 
+> [!NOTE]
+> 第一至第六节记录的是 2026-12-12 初始基线相对上游 `linux-7.3.6` 的逐文件审计快照（对应 `patches/` 与 `audit/`）。
+> 2026-12-12 之后合入的新增内核驱动与修复（`aw8896`、`ac5p_eva`、`ac5p_imu_iio`、蓝牙 BCM 波特率、FastRPC `0666`、Wi-Fi D3 休眠、动态内存与 DTS 回收、`setlocalversion` 去 `+` 等）见文末 **「七、2026-12-12 之后的新增内核改动」**，并以当前 Git 提交历史为准。
+
 本目录记录本内核树相对 **上游 mainline `linux-7.3.6`** 的**全部**改动。
 
 所有数据由权威对比得出，方法已写在 [`audit/full-diff-raw.txt`](audit/full-diff-raw.txt) 的头部：
@@ -400,8 +404,8 @@ dtb-$(CONFIG_ARCH_QCOM) += sm8550-dji-osmo-action5-pro-full.dtb
 | 气压计 | `st,lps28dfw`, `st,lps22df` | ✅ 上游 `st_pressure`（走 `lps22df` 兼容项） |
 | 光感 | `ams,as7341` | ⚠️ 上游无驱动 |
 | RTC | `nxp,pcf85063a` | ✅ 上游 `rtc-pcf85063.c` |
-| 智能功放 | `awinic,aw8896` | ⚠️ **树外模块**（不在本仓库） |
-| NPU / EVA | `qcom,ac5p-eva` | ⚠️ **树外模块**（不在本仓库） |
+| 智能功放 | `awinic,aw8896` | ✅ 已入树（`sound/soc/codecs/aw8896.c`） |
+| NPU / EVA | `qcom,ac5p-eva` / `qcom,msm-cvp` | ✅ 已入树（`drivers/misc/ac5p_eva.c`） |
 | 音频卡 | `qcom,sm8550-sndcard` | ✅ 上游 `sc8280xp.c` |
 
 ⚠️ 说明：`aw8896` 与 `ac5p-eva` 的源码是**树外模块**，在独立目录编译成 `.ko`，
@@ -503,8 +507,25 @@ LC_ALL=C diff -rq --no-dereference . /tmp/repo-export
 
 | 问题 | 说明 |
 |---|---|
-| `aw8896` / `ac5p-eva` 源码不在本仓库 | 树外模块，DT 已引用，需另取源码编译 |
+| `aw8896` / `ac5p-eva` 源码 | 已在后续提交中合并入树（见第七节） |
 | `as7341` 无主线驱动 | 光感不可用，除非自行移植 |
 | `*.orig-*` / `*.pre-*` 备份已从仓库排除 | 相应补丁已全部生成在 `patches/` |
 | `config-7.3.6-ac5p` 的 `CONFIG_INITRAMFS_SOURCE` 指向临时路径 | 编译前需自行修改或清空 |
 | 补丁只覆盖 33 个**修改**文件 | 10 个新增文件与 3 个新增目录不在补丁里，直接取自本仓库 |
+---
+
+# 七、2026-12-12 之后的新增内核改动（已合入 `main`）
+
+以下改动在初始基线审计之后提交至本仓库，完整覆盖实机 `7.3.6-ShirasuAzusa-AC5P` 运行内核：
+
+| 领域 | 涉及文件 | 改动摘要 |
+|---|---|---|
+| **音频** | `sound/soc/codecs/aw8896.{c,h}`、`sound/soc/qcom/qdsp6/q6apm-dai.c` | 入树 AW8896 智能功放驱动；修复 `q6apm_dai_pointer()` 在 CPU 竞争下 `hw_ptr` 冻结、功放反复开关与 DSP bring-up 1ms 误判 |
+| **温控** | `arch/arm64/boot/dts/qcom/sm8550.dtsi` | 为 14 个 CPU 温区绑定各簇 cpufreq cooling 设备并设置 100ms passive polling |
+| **传感器 / IMU** | `arch/arm64/boot/dts/qcom/sm8550-dji-osmo-action5-pro-full.dts`、`drivers/misc/ac5p_imu_iio.c`、`drivers/misc/Makefile` | 补齐 ICM-42688 中断名/旋转矩阵/pinmux 与 PMIC rail；入树虚拟 IMU 桥接模块（`/dev/ac5p_imu` → `inv-icm42600`，支持 `mount_rotation=270`、`flip_xz`、`sample_max_age_ms` 过期保护） |
+| **蓝牙** | `drivers/bluetooth/hci_ldisc.c` | `hci_uart_setup()` 对 `HCI_UART_BCM` 跳过提前切 3 Mbps 波特率，避免 BCM43752A2 在 115200 patchram 阶段超时（`BCM: Reset failed (-110)`） |
+| **NPU / FastRPC / EVA** | `drivers/misc/fastrpc.c`、`drivers/misc/ac5p_eva.c` | FastRPC 主设备与 legacy alias 统一设置 `miscdev.mode = 0666`（支持非特权应用与 CDSP SSR 恢复后保持权限）；入树 `ac5p_eva` 与 DT `qcom,cvp@ab00000` |
+| **Wi-Fi 休眠** | `drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c` | BCM43752 不回 `D3_INFORM` ACK 时等待 200ms 后关闭 PCIe 中断并继续进入 D3，避免中止系统休眠 |
+| **动态内存 / DT / 重启** | `arch/arm64/kernel/setup.c`、`sm8550-dji-osmo-action5-pro-full.dts` | 支持从 ABL FDT（`boot_args[1]`）动态读取 RAM bank；移除未用 MPSS/camera/VM 保留区并将 `splash`/`dcam` 缩容以回收内存；新增二供触摸（FT5426 / Zinitix BT541）与 SPMI SDAM `nvmem-reboot-mode` |
+| **早期调试** | `arch/arm64/include/asm/ac5p_earlylog.h`、`arch/arm64/mm/{ac5p_earlylog.c,fault.c,mmu.c,Makefile}` | 早期内存映射与内核异常环形日志 |
+| **网络 / 配置 / 构建** | `net/netfilter/{Kconfig,Makefile}`、`ac5p/config-7.3.6-ac5p`、`ac5p/build.sh`、`scripts/setlocalversion` | 启用 cgroup v1 cpusets/memory、utilclamp、`xt_quota2`/u32、内建 `NVMEM_REBOOT_MODE`/`NVMEM_SPMI_SDAM` 与 `TOUCHSCREEN_ZINITIX=m`；新增 `ac5p/build.sh` 校验脚本；加固 `scripts/setlocalversion` 永不追加末尾 `+` |
